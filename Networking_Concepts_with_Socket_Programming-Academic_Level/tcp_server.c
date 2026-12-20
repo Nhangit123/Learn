@@ -189,48 +189,18 @@ int main(void)
                 printf("[INFO] Received from FD=%d (%zd bytes): %s\n",
                        fd, bytes_received, buffer);
 
-                // 10. Send response to this client
-                const char *message = "Hello from server!\n";
-                size_t message_len = strlen(message);
-                size_t total_sent = 0;
+                // 10. Send the received message back to this client
+                char response[BUFFER_SIZE + 20];
+                snprintf(response, sizeof(response),
+                         "Server received: %s", buffer);
 
-                while (total_sent < message_len)
+                if (send(fd, response, strlen(response), 0) == -1)
                 {
-                    ssize_t bytes_sent = send(
-                        fd,
-                        message + total_sent,
-                        message_len - total_sent,
-                        MSG_NOSIGNAL);
-
-                    if (bytes_sent == -1)
-                    {
-                        if (errno == EINTR)
-                            continue;
-
-                        perror("send failed");
-                        break;
-                    }
-
-                    total_sent += bytes_sent;
-                }
-
-                if (total_sent == message_len)
-                {
-                    printf("[INFO] Response sent to FD=%d\n", fd);
+                    perror("send failed");
                 }
                 else
                 {
-                    close(fd);
-                    FD_CLR(fd, &master_fds);
-
-                    if (fd == max_fd)
-                    {
-                        while (max_fd >= 0 &&
-                               !FD_ISSET(max_fd, &master_fds))
-                        {
-                            max_fd--;
-                        }
-                    }
+                    printf("[INFO] Response sent to FD=%d\n", fd);
                 }
             }
         }

@@ -1,8 +1,12 @@
 CC = gcc
-TARGET = tcp_server
-SOURCE = tcp_server.c
+TARGET_SERVER = tcp_server
+TARGET_CLIENT = tcp_client
+SOURCE_SERVER = tcp_server.c
+SOURCE_CLIENT = tcp_client.c
 
-all:
-	$(CC) $(SOURCE) -o $(TARGET)
+server:
+	$(CC) $(SOURCE_SERVER) -o $(TARGET_SERVER)
+client:
+	$(CC) $(SOURCE_CLIENT) -o $(TARGET_CLIENT)
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET_SERVER) $(TARGET_CLIENT)
