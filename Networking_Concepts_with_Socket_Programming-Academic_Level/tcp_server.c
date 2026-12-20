@@ -1,126 +1,247 @@
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/select.h>
 #include <unistd.h>
+#include <errno.h>
+
+#define SERVER_PORT 8080
+#define BUFFER_SIZE 1024
 
 int main(void)
 {
-    // Create a socket
+    // 1. Create master socket
     int server_socket = socket(AF_INET, SOCK_STREAM, 0);
 
     if (server_socket == -1)
     {
-        perror("Socket creation failed");
-        exit(EXIT_FAILURE);
+        perror("socket failed");
+        return EXIT_FAILURE;
     }
 
-    printf("[INFO] Socket created successfully\n");
+    printf("[INFO] Server socket created: %d\n", server_socket);
 
-    // Configure server address
+    // Allow reusing the port after server restart
+    int opt = 1;
+    if (setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
+                   &opt, sizeof(opt)) == -1)
+    {
+        perror("setsockopt failed");
+        close(server_socket);
+        return EXIT_FAILURE;
+    }
+
+    // 2. Configure server address
     struct sockaddr_in server_address = {0};
 
     server_address.sin_family = AF_INET;
-    server_address.sin_port = htons(8080);
+    server_address.sin_port = htons(SERVER_PORT);
     server_address.sin_addr.s_addr = INADDR_ANY;
 
-    // Bind the socket
-    int bind_status = bind(server_socket,
-                           (struct sockaddr *)&server_address,
-                           sizeof(server_address));
-
-    if (bind_status == -1)
+    // 3. Bind
+    if (bind(server_socket,
+             (struct sockaddr *)&server_address,
+             sizeof(server_address)) == -1)
     {
-        perror("Socket binding failed");
+        perror("bind failed");
         close(server_socket);
         return EXIT_FAILURE;
     }
 
-    printf("[INFO] Socket bound successfully\n");
+    printf("[INFO] Server bound to port %d\n", SERVER_PORT);
 
-    // Listen for incoming connections
-    int listen_status = listen(server_socket, 5);
-
-    if (listen_status == -1)
+    // 4. Listen
+    if (listen(server_socket, 5) == -1)
     {
-        perror("Listening failed");
+        perror("listen failed");
         close(server_socket);
         return EXIT_FAILURE;
     }
 
-    printf("[INFO] Listening for incoming connections\n");
+    printf("[INFO] Server listening...\n");
 
+    // 5. Initialize the master fd_set
+    fd_set master_fds;
+    fd_set read_fds;
+
+    FD_ZERO(&master_fds);
+
+    // Register the master socket
+    FD_SET(server_socket, &master_fds);
+
+    // Track the highest file descriptor
+    int max_fd = server_socket;
+
+    // 6. Main event loop
     while (1)
     {
-        // Accept incoming connection
-        struct sockaddr_in client_address = {0};
-        socklen_t client_address_len = sizeof(client_address);
+        // select() modifies read_fds, so copy master_fds each iteration
+        read_fds = master_fds;
 
-        int client_socket = accept(server_socket,
-                                   (struct sockaddr *)&client_address,
-                                   &client_address_len);
+        printf("[INFO] Waiting for socket activity...\n");
 
-        if (client_socket == -1)
+        int activity = select(max_fd + 1,
+                              &read_fds,
+                              NULL,
+                              NULL,
+                              NULL);
+
+        if (activity == -1)
         {
-            perror("Accepting connection failed");
-            continue;
+            perror("select failed");
+            break;
         }
 
-        printf("[INFO] Connection accepted from %s:%d\n",
-               inet_ntoa(client_address.sin_addr),
-               ntohs(client_address.sin_port));
-
-        // Receive data from the client
-        char buffer[1024];
-
-        ssize_t bytes_received = recv(client_socket,
-                                      buffer,
-                                      sizeof(buffer) - 1,
-                                      0);
-
-        if (bytes_received == -1)
+        // 7. Check all monitored file descriptors
+        for (int fd = 0; fd <= max_fd; fd++)
         {
-            perror("Receiving data failed");
-        }
-        else if (bytes_received == 0)
-        {
-            printf("[INFO] Client disconnected\n");
-        }
-        else
-        {
-            buffer[bytes_received] = '\0';
+            // If this fd is not set in read_fds, skip it, it mean this socket is not ready for reading
+            if (!FD_ISSET(fd, &read_fds))
+                continue;
 
-            printf("[INFO] Received %zd bytes: %s\n",
-                   bytes_received, buffer);
-
-            // Send a response back to the client
-            const char *message = "Hello from server!";
-
-            ssize_t bytes_sent = sendto(client_socket,
-                                        message,
-                                        strlen(message),
-                                        0,
-                                        NULL,
-                                        0);
-
-            if (bytes_sent == -1)
+            // 8. Handle new client connection
+            if (fd == server_socket)
             {
-                perror("Sending response failed");
+                struct sockaddr_in client_address = {0};
+                socklen_t client_len = sizeof(client_address);
+
+                int client_socket = accept(
+                    server_socket,
+                    (struct sockaddr *)&client_address,
+                    &client_len);
+
+                if (client_socket == -1)
+                {
+                    perror("accept failed");
+                    continue;
+                }
+
+                // FD_SET supports descriptors below FD_SETSIZE
+                if (client_socket >= FD_SETSIZE)
+                {
+                    printf("[WARN] Client FD exceeds FD_SETSIZE\n");
+                    close(client_socket);
+                    continue;
+                }
+
+                char client_ip[INET_ADDRSTRLEN];
+
+                // convert the client IP address to a string
+                inet_ntop(AF_INET, &client_address.sin_addr,
+                          client_ip, sizeof(client_ip));
+
+                printf("[INFO] New client: %s:%d, FD=%d\n",
+                       client_ip,
+                       ntohs(client_address.sin_port), // convert the port number from network byte order to host byte order
+                       client_socket);
+
+                // Register new client socket to master_fds
+                FD_SET(client_socket, &master_fds);
+
+                if (client_socket > max_fd)
+                    max_fd = client_socket;
             }
             else
             {
-                printf("[INFO] Sent %zd bytes\n", bytes_sent);
+                // 9. Handle readable client socket: receive data
+                char buffer[BUFFER_SIZE];
+
+                ssize_t bytes_received = recv(
+                    fd,
+                    buffer,
+                    sizeof(buffer) - 1,
+                    0);
+
+                if (bytes_received <= 0)
+                {
+                    if (bytes_received == 0)
+                    {
+                        printf("[INFO] Client FD=%d disconnected\n", fd);
+                    }
+                    else
+                    {
+                        perror("recv failed");
+                    }
+
+                    // Remove disconnected client
+                    close(fd);
+                    FD_CLR(fd, &master_fds);
+
+                    // Recalculate max_fd if necessary
+                    if (fd == max_fd)
+                    {
+                        while (max_fd >= 0 &&
+                               !FD_ISSET(max_fd, &master_fds))
+                        {
+                            max_fd--;
+                        }
+                    }
+
+                    continue;
+                }
+
+                buffer[bytes_received] = '\0';
+
+                printf("[INFO] Received from FD=%d (%zd bytes): %s\n",
+                       fd, bytes_received, buffer);
+
+                // 10. Send response to this client
+                const char *message = "Hello from server!\n";
+                size_t message_len = strlen(message);
+                size_t total_sent = 0;
+
+                while (total_sent < message_len)
+                {
+                    ssize_t bytes_sent = send(
+                        fd,
+                        message + total_sent,
+                        message_len - total_sent,
+                        MSG_NOSIGNAL);
+
+                    if (bytes_sent == -1)
+                    {
+                        if (errno == EINTR)
+                            continue;
+
+                        perror("send failed");
+                        break;
+                    }
+
+                    total_sent += bytes_sent;
+                }
+
+                if (total_sent == message_len)
+                {
+                    printf("[INFO] Response sent to FD=%d\n", fd);
+                }
+                else
+                {
+                    close(fd);
+                    FD_CLR(fd, &master_fds);
+
+                    if (fd == max_fd)
+                    {
+                        while (max_fd >= 0 &&
+                               !FD_ISSET(max_fd, &master_fds))
+                        {
+                            max_fd--;
+                        }
+                    }
+                }
             }
         }
-
-        // Close the client socket
-        close(client_socket);
-        printf("[INFO] Client socket closed\n");
     }
 
-    close(server_socket);
+    // Cleanup
+    for (int fd = 0; fd <= max_fd; fd++)
+    {
+        if (FD_ISSET(fd, &master_fds))
+            close(fd);
+    }
 
     return EXIT_SUCCESS;
 }
